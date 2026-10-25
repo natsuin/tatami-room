@@ -314,6 +314,26 @@ h1 { margin: 0; font: 650 1.2rem/1 var(--display); letter-spacing: -.02em; white
 .newroom.shake input { animation: shake .42s var(--glide); }
 @keyframes shake { 20% { translate: -6px 0; } 40% { translate: 5px 0; } 60% { translate: -3px 0; } 80% { translate: 2px 0; } }
 
+/* Right-clicking an agent in one of the app's terminals: a small menu at the pointer, made like
+   the + menu, with End in it, in red, as stopping an agent is. */
+.card-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 172px;
+  display: grid;
+  padding: 6px;
+  border-radius: 20px;
+  background: rgba(30, 22, 39, .97);
+  box-shadow: inset 0 0 0 1px rgba(255, 228, 244, .1), 0 30px 60px -24px rgba(0, 0, 0, .95);
+  transform-origin: top left;
+  -webkit-app-region: no-drag;
+}
+.card-menu[hidden] { display: none; }
+.card-menu .add-item { --maker: var(--aka); }
+.card-menu svg { color: var(--aka); }
+.card-menu circle { fill: none; stroke: currentColor; stroke-width: 2; }
+.card-menu rect { fill: currentColor; }
+
 /* The sky's button: the season's character, opening a small panel to pick the season and how
    much falls. The panel is nearly opaque: inside the bar's frosted glass it can't frost too. */
 .skyctl { position: relative; flex: none; margin: 0 -10px 0 auto; }
@@ -1235,6 +1255,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
      you drag it onto another.</p>
 </section>
 
+<div class="card-menu" id="card-menu" role="menu" hidden>
+  <button class="add-item" id="end-item" type="button" role="menuitem">
+    <svg viewBox="-12 -12 24 24" aria-hidden="true"><circle r="9"/><rect x="-3.5" y="-3.5" width="7" height="7" rx="1.5"/></svg>
+    <span></span>
+  </button>
+</div>
 <p class="toast" id="toast" role="status" hidden></p>
 <p class="sr-only" id="live" aria-live="polite"></p>
 <p class="sr-only" id="how">Enter brings up this agent's window. Space picks it up: arrow keys choose a room, or another agent to team up with, Space puts it down there, Escape cancels. Alt and the left or right arrow move it along its row.</p>
@@ -3545,15 +3571,50 @@ async function jump(card) {
   if (await APP.focus(card.dataset.id) === 2) toast("This agent has no window of its own to bring up.");
 }
 
-// Right-click an agent in one of the app's terminals to end it without opening it first: the app
-// shows a menu of its own there (over the terminal panel too), and picking End ends it.
+// Right-click an agent in one of the app's terminals to end it without opening it first: a small
+// menu opens at the pointer, and picking End there ends it (picking it is the asking). An app from
+// before it could end one straight away shows a menu of its own instead.
+const cardMenu = $("#card-menu"), endItem = $("#end-item");
+let menuCard = null;
+function cardMenuOpen(card, x, y) {
+  menuCard = card;
+  $("span", endItem).textContent = `End ${card.dataset.name}`;
+  cardMenu.hidden = false;
+  // At the pointer, kept on the desk: inside the window, and clear of the terminal panel.
+  const w = cardMenu.offsetWidth, h = cardMenu.offsetHeight;
+  cardMenu.style.left = `${Math.max(8, Math.min(x, innerWidth - panelWidth - w - 8))}px`;
+  cardMenu.style.top = `${Math.max(8, Math.min(y, innerHeight - h - 8))}px`;
+  endItem.focus();
+  if (!REDUCED) cardMenu.animate([{ opacity: 0, transform: "scale(.94)" }, { opacity: 1, transform: "none" }],
+                                 { duration: 360, easing: BOUNCE });
+}
+function cardMenuClose() {
+  if (cardMenu.hidden) return;
+  if (cardMenu.contains(document.activeElement)) menuCard?.focus();   // not lost with the menu
+  cardMenu.hidden = true;
+  menuCard = null;
+}
 document.addEventListener("contextmenu", (e) => {
   const card = e.target.closest?.(".agent");
-  if (!card || card.classList.contains("ghost") || drag || carry || !APP?.endAgent) return;
+  if (!card || card.classList.contains("ghost") || drag || carry || !(APP?.endSession || APP?.endAgent)) return;
   e.preventDefault();
   if (!card.dataset.session) return void toast(`${card.dataset.name} runs in a window of its own: close it there to end it.`);
-  APP.endAgent(card.dataset.session, Math.round(e.clientX), Math.round(e.clientY));
+  if (!APP.endSession) return APP.endAgent(card.dataset.session, Math.round(e.clientX), Math.round(e.clientY));
+  // From the keyboard (Shift+F10, or the menu key) there's no pointer: it opens on the card then.
+  const r = card.getBoundingClientRect(), keyboard = !e.clientX && !e.clientY;
+  cardMenuOpen(card, keyboard ? r.left + 24 : e.clientX, keyboard ? r.top + r.height / 2 : e.clientY);
 });
+endItem.addEventListener("click", () => {
+  const session = menuCard?.dataset.session;
+  cardMenuClose();
+  if (session) APP.endSession(session);
+});
+document.addEventListener("pointerdown", (e) => { if (!cardMenu.contains(e.target)) cardMenuClose(); });
+cardMenu.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); cardMenuClose(); }
+});
+addEventListener("blur", cardMenuClose);
+addEventListener("resize", cardMenuClose);
 
 // ---- the menus from the bar, over the terminal ----
 
