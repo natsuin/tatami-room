@@ -41,8 +41,6 @@
   --bounce: linear(0, 0.022, 0.079, 0.161, 0.258, 0.363, 0.47, 0.573, 0.67, 0.757, 0.834, 0.9, 0.954, 0.997, 1.03, 1.054, 1.07, 1.079, 1.083, 1.083, 1.079, 1.073, 1.065, 1.056, 1.047, 1.039, 1.03, 1.023, 1.016, 1.01, 1.005, 1.001, 0.998, 0.996, 1);
   scrollbar-color: rgba(255, 228, 244, .16) transparent;
 }
-/* Animatable, so a card waiting on you can breathe its glow in and out. */
-@property --glow { syntax: "<number>"; inherits: true; initial-value: 0; }
 * { box-sizing: border-box; }
 html {   /* the night sky: sakura glow from the top left, dusk at the right, wisteria at the floor */
   --sky-a: rgba(255, 133, 192, .14);
@@ -592,7 +590,6 @@ body.stale main { opacity: .5; filter: saturate(.4); }
   background: linear-gradient(155deg, color-mix(in oklab, var(--tint), white 10%), var(--tint) 70%);
   box-shadow:
     0 0 0 2px var(--accent),
-    0 0 calc(30px * var(--glow)) calc(3px * var(--glow)) rgb(var(--halo) / calc(.7 * var(--glow))),
     inset 0 0 0 1px rgba(255, 255, 255, .09),
     inset 0 1px 0 rgba(255, 255, 255, .07),
     0 calc(2px + 8px * var(--air)) calc(6px + 16px * var(--air)) rgba(0, 0, 0, .3),
@@ -671,16 +668,28 @@ body.stale main { opacity: .5; filter: saturate(.4); }
 .agent[data-status="asking"] .state::before { background: var(--aka-ink); }
 /* Waiting on you, a card glows: softly and slowly in sky blue when it's your turn, and quickly in
    red when it needs your OK. Once you've brought up one whose turn it is, it's read: it stops
-   glowing until its next turn ends. The glow's colour is --halo, as r g b. */
-.agent { --halo: 255 133 192; }
-.agent[data-status="done"]:not([data-read]) {
-  --halo: 142 203 255;
-  --accent: rgb(var(--halo) / calc(.12 + .5 * var(--glow)));   /* its ring breathes with it */
+   glowing until its next turn ends. The glow is a layer of its own around the face, leaning and
+   lifting with it, that breathes by its opacity alone: the compositor runs it, so a glowing card
+   isn't restyled and repainted every frame. */
+.agent::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transform: perspective(900px) rotateX(var(--rx)) rotateY(var(--ry)) translateY(var(--lift)) scale(var(--grow));
+  transition: transform .6s var(--bounce), opacity .35s var(--glide);
+}
+.agent[data-status="done"]:not([data-read]) { --accent: rgb(142 203 255 / .12); }
+.agent[data-status="done"]:not([data-read])::after {   /* and its ring breathes with it */
+  box-shadow: 0 0 0 2px rgb(142 203 255 / .57), 0 0 30px 3px rgb(142 203 255 / .7);
   animation: your-turn 4.5s ease-in-out infinite;
 }
-@keyframes your-turn { 0%, 100% { --glow: .15; } 50% { --glow: 1; } }
-.agent[data-status="asking"] { --halo: 255 77 94; --accent: var(--aka); animation: asking 1.1s ease-in-out infinite; }
-@keyframes asking { 0%, 100% { --glow: .35; } 50% { --glow: 1.15; } }
+@keyframes your-turn { 0%, 100% { opacity: .15; } 50% { opacity: 1; } }
+.agent[data-status="asking"] { --accent: var(--aka); }
+.agent[data-status="asking"]::after { box-shadow: 0 0 34px 3.5px rgb(255 77 94 / .8); animation: asking 1.1s ease-in-out infinite; }
+@keyframes asking { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
 /* Room messages it hasn't read, like an app's badge. Waiting for you, it can't read them until
    you talk to it: then the badge glows. */
 .badge {
@@ -761,8 +770,9 @@ body.stale main { opacity: .5; filter: saturate(.4); }
 .agent:hover .face::before { opacity: 1; }
 .agent:hover .jump, .agent:focus-visible .jump { opacity: 1; translate: 0 0; }
 .agent:active { --grow: .975; --air: .1; }
-.agent:active .face { transition-duration: .15s; }
+.agent:active .face, .agent:active::after { transition-duration: .15s; }
 .agent.tracking .face { transition: transform .2s ease-out, box-shadow .35s var(--glide), background .3s ease; }
+.agent.tracking::after { transition: transform .2s ease-out, opacity .35s var(--glide); }
 .agent:focus-visible { outline-offset: 4px; }
 .agent.is-target { --accent: var(--sakura); --grow: 1.04; --air: .4; }   /* on its own, about to team up with the one carried */
 .agent.carried { --accent: var(--sakura); --lift: -6px; --grow: 1.04; --air: .8; }   /* picked up with the keyboard */
@@ -793,9 +803,10 @@ body.stale main { opacity: .5; filter: saturate(.4); }
   --grow: .97;
 }
 .agent.lifted .face > *, .agent.lifted .face::after, .agent.lifted .face::before { opacity: 0; }
+.agent.lifted::after { display: none; }   /* its glow goes with it */
 .agent.landing { z-index: 30; }
 .hosting { position: relative; z-index: 5; }   /* the room or strip a card is landing in stays over the rest (under the bar) */
-.agent.landing .face, .agent.landing .face > *, .agent.landing .face::after { transition: none; }
+.agent.landing .face, .agent.landing .face > *, .agent.landing .face::after, .agent.landing::after { transition: none; }
 .ghost {
   position: fixed;
   left: 0;
@@ -806,6 +817,7 @@ body.stale main { opacity: .5; filter: saturate(.4); }
   will-change: transform;
 }
 .ghost .face { --rx: 0deg; --ry: 0deg; --lift: 0px; --grow: 1; transition: box-shadow .35s var(--glide); }
+.ghost::after { transform: none; transition: opacity .35s var(--glide); }
 .ghost .jump { display: none; }
 body.dragging, body.dragging * { cursor: grabbing !important; }
 
@@ -1114,8 +1126,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
-  .agent[data-status="done"]:not([data-read]) { --glow: .7; }
-  .agent[data-status="asking"] { --glow: 1; }
+  .agent[data-status="done"]:not([data-read])::after { opacity: .7; }
+  .agent[data-status="asking"]::after { opacity: .87; }
 }
 </style>
 </head>
@@ -3479,7 +3491,12 @@ async function jump(card) {
     card.toggleAttribute("data-read", true);
     change("/api/read", { agent: card.dataset.id });
   }
-  if (!REDUCED) $(".face", card).animate([{ scale: "1" }, { scale: ".965" }, { scale: "1" }], { duration: 320, easing: BOUNCE });
+  if (!REDUCED) {
+    for (const pseudoElement of [undefined, "::after"]) {   // its glow is pressed in with it
+      (pseudoElement ? card : $(".face", card)).animate([{ scale: "1" }, { scale: ".965" }, { scale: "1" }],
+                                                        { duration: 320, easing: BOUNCE, pseudoElement });
+    }
+  }
   if (!APP) return go(`tatami-room:focus/${encodeURIComponent(card.dataset.id)}`);
   if (await APP.focus(card.dataset.id) === 2) toast("This agent has no window of its own to bring up.");
 }
