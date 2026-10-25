@@ -99,12 +99,44 @@ function apply(look) {
   }
 }
 
+// Fits the terminal that's on show to the panel. An agent like Claude draws its whole screen again when its size
+// changes, but xterm, made narrower, first rewraps what's on screen into more lines, and the top ones go up into
+// the scrollback, to stay there above the agent's new screen as a second copy of it. So a terminal that gets
+// narrower tells the agent first and gives it a moment to draw its screen at the new width (which still fits),
+// and only then narrows, with nothing left too wide to push up. One that gets wider widens first, so the agent
+// never draws lines wider than the terminal. (Claude's redraw can be taller than the screen, and what runs over
+// the top still goes up again: that copy is Claude's own, as in any terminal.)
+const NARROW_WAIT = 400;   // the longest it waits for the agent to draw (ms): one that doesn't is narrowed then
 function fitCurrent() {
-  const t = terms.get(current);
+  const key = current, t = terms.get(key);
   if (!t) return;
+  clearTimeout(t.narrowing);
+  const want = t.fit.proposeDimensions();
+  if (!want || !(want.cols < t.term.cols)) return fitNow(key, t);
+  const asked = performance.now();
+  T.resize(key, want.cols, Math.min(want.rows, t.term.rows));
+  const wait = () => {
+    const now = performance.now();
+    const drawn = t.wrote > asked && now - t.wrote > 50;   // it drew, then went quiet
+    if (!drawn && now - asked < NARROW_WAIT) t.narrowing = setTimeout(wait, 25);
+    else fitNow(key, t);
+  };
+  t.narrowing = setTimeout(wait, 25);
+}
+
+function fitNow(key, t) {
+  t.narrowing = null;
   t.fit.fit();
-  T.resize(current, t.term.cols, t.term.rows);
-  fade();
+  T.resize(key, t.term.cols, t.term.rows);
+  if (key === current) fade();
+}
+
+// While the panel is being resized (its edge dragged, or the window's), the terminal is fitted once it settles,
+// not on every frame: each fit lays out all its lines again, and has the agent draw its whole screen again.
+let settling = null;
+function settle() {
+  clearTimeout(settling);
+  settling = setTimeout(fitCurrent, 120);
 }
 
 // The dot picture is stretched to cover the panel, so in a big panel every dot is drawn bigger
@@ -129,7 +161,8 @@ T.onLook((key, look) => { if (key === current) apply(look); });
 T.onData((key, chunk) => {
   const t = terms.get(key);
   if (!t) return;  // not drawn yet: its backlog has this
-  if (t.pending) t.pending.push(chunk); else t.term.write(chunk);
+  if (t.pending) t.pending.push(chunk);
+  else t.term.write(chunk, () => { t.wrote = performance.now(); });   // when it's on screen (see fitCurrent)
 });
 // An ended terminal says so while it's on show, and is let go once it isn't.
 const ended = new Set();
@@ -151,9 +184,8 @@ T.onEnd((key) => {
 document.getElementById("hide").addEventListener("click", () => T.hide());
 document.getElementById("end").addEventListener("click", () => { if (current) T.end(current); });
 
-// The grip on the left edge: the app moves the panel's edge as it's dragged. The terminal is fitted
-// to its new size once you let go, not on every frame of the way: each fit lays out all its lines
-// again, and has the agent draw its whole screen again, which kept the edge from keeping up.
+// The grip on the left edge: the app moves the panel's edge as it's dragged, and the terminal is fitted
+// once you let go (see settle).
 const grip = document.getElementById("grip");
 let drag = null;
 grip.addEventListener("pointerdown", (e) => {
@@ -172,11 +204,11 @@ const letGo = () => {
   if (drag.next !== null) T.width(drag.next);   // where it was let go, if that frame hadn't come yet
   drag = null;
   grip.classList.remove("held");
-  fitCurrent();
+  settle();
 };
 grip.addEventListener("pointerup", letGo);
 grip.addEventListener("pointercancel", letGo);
-new ResizeObserver(() => { if (!drag) fitCurrent(); }).observe(main);
+new ResizeObserver(() => { if (!drag) settle(); }).observe(main);
 
 // The app slides the panel in as it opens, a step on each frame drawn here, so it keeps time with
 // the screen.
