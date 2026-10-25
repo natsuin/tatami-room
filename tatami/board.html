@@ -41,6 +41,9 @@
   --bounce: linear(0, 0.022, 0.079, 0.161, 0.258, 0.363, 0.47, 0.573, 0.67, 0.757, 0.834, 0.9, 0.954, 0.997, 1.03, 1.054, 1.07, 1.079, 1.083, 1.083, 1.079, 1.073, 1.065, 1.056, 1.047, 1.039, 1.03, 1.023, 1.016, 1.01, 1.005, 1.001, 0.998, 0.996, 1);
   scrollbar-color: rgba(255, 228, 244, .16) transparent;
 }
+/* How wide the app's terminal panel is, set on just the parts that make room for it (onPanel): not
+   inherited, so dragging its edge restyles those few, not the whole desk, every frame. */
+@property --panel { syntax: "<length>"; inherits: false; initial-value: 0px; }
 * { box-sizing: border-box; }
 html {   /* the night sky: sakura glow from the top left, dusk at the right, wisteria at the floor */
   --sky-a: rgba(255, 133, 192, .14);
@@ -1303,11 +1306,15 @@ const TOKEN = "__TOKEN__";
 const APP = window.tatami;   // set inside the Tatami Room app (its preload.js); absent in a browser
 if (APP) document.documentElement.classList.add("app");
 let onScreen = "";   // the session whose terminal is in the panel, "" while it's closed (see markOnScreen)
+let panelWidth = 0;
 APP?.onPanel?.((width, held, session = "") => {   // the desk makes room for the terminal panel, and its cards glide over
-  const at = snapshot();
-  document.documentElement.style.setProperty("--panel", `${width}px`);
-  glide(at);
-  sky.resize();   // and the moon and branch move over with it
+  if (width !== panelWidth) {   // every frame while you drag its edge
+    const at = snapshot();
+    panelWidth = width;
+    for (const el of document.querySelectorAll("#rooms, #lobby, #empty, #under")) el.style.setProperty("--panel", `${width}px`);
+    glide(at);
+    sky.resize();   // and the moon and branch move over with it
+  }
   if (!held) panelBack(width);
   if (session !== onScreen) {
     onScreen = session;
@@ -1476,25 +1483,38 @@ function snapshot() {
 function glide(at, skip = null) {
   if (REDUCED || firstPaint) return;
   const els = [...roomEls.values(), ...agentEls.values()].filter((el) => el !== skip && el.isConnected);
-  const now = new Map(els.map((el) => [el, el.getBoundingClientRect()]));   // all of them before anything moves
+  // Measured as they're seen now, still part way along any glide they were on: the same glide is in
+  // both measures, so what differs is what moved. A card rides along with its room.
+  let now = new Map(els.map((el) => [el, el.getBoundingClientRect()]));   // all of them before anything moves
   const shift = (el) => {
     const was = at.get(el), r = now.get(el);
     return was && r ? [was.left - r.left, was.top - r.top] : null;
   };
+  const own = (el) => {
+    const d = shift(el), carried = d && !el.classList.contains("room") && shift(el.closest(".room"));
+    return carried ? [d[0] - carried[0], d[1] - carried[1]] : d;
+  };
+  const moved = [];
   for (const el of els) {
-    const room = el.classList.contains("room");
-    const d = shift(el);
+    const d = own(el);
     if (!d) {   // new here
+      const room = el.classList.contains("room");
       el.animate(room ? [{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }]
                       : [{ opacity: 0, transform: "scale(.86)" }, { opacity: 1, transform: "none" }],
                  { duration: 620, easing: room ? GLIDE : BOUNCE });
-      continue;
+    } else if (Math.abs(d[0]) + Math.abs(d[1]) >= 1) {
+      moved.push(el);
     }
-    const carried = room ? null : shift(el.closest(".room"));   // a card rides along with its room
-    const dx = d[0] - (carried?.[0] || 0), dy = d[1] - (carried?.[1] || 0);
-    if (Math.abs(dx) + Math.abs(dy) < 1) continue;
+  }
+  if (!moved.length) return;
+  // Each that moved starts over from where it's seen, on a glide of its own rather than one added
+  // to the last: the compositor runs those without the page, so they stay smooth however busy it is.
+  for (const el of moved) for (const a of el.getAnimations()) if (a.id === "glide") a.cancel();
+  now = new Map(els.map((el) => [el, el.getBoundingClientRect()]));
+  for (const el of moved) {
+    const [dx, dy] = own(el);
     el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
-               { duration: 560, easing: GLIDE, composite: "add" });
+               { id: "glide", duration: 560, easing: GLIDE });
   }
 }
 
@@ -2152,21 +2172,42 @@ const sky = (() => {
     if (moonSpot?.key === key) return moonSpot;
     const r = clamp(VW * .021, 17, 32), wantX = VW * .8, wantY = clamp(H * .2, top + 70, 230);
     const { boughs, clusters, k } = branchShape();
-    // A painting's branch, as the middles of the 8 px squares where it's painted.
-    const painted = [];
+    // A painting's branch, as the middles of the 8 px squares where it's painted, and which those
+    // are, square by square, so that a spot need only look at the squares near it. (This runs on
+    // every frame while the terminal panel's edge is dragged.)
+    const G = 8, painted = [];
+    let grid = null, cols = 0, rows = 0;
     if (ink) {
-      const G = 8, c = document.createElement("canvas"), x = c.getContext("2d", { willReadFrequently: true });
-      c.width = Math.ceil(ink.w / G);
-      c.height = Math.ceil(ink.h / G);
-      x.drawImage(ink.img, 0, 0, c.width, c.height);
-      const a = x.getImageData(0, 0, c.width, c.height).data;
-      for (let j = 0; j < c.height; j++) {
-        for (let i = 0; i < c.width; i++) if (a[(j * c.width + i) * 4 + 3] > 24) painted.push([ink.x + (i + .5) * G, ink.y + (j + .5) * G]);
+      const c = document.createElement("canvas"), x = c.getContext("2d", { willReadFrequently: true });
+      cols = c.width = Math.ceil(ink.w / G);
+      rows = c.height = Math.ceil(ink.h / G);
+      x.drawImage(ink.img, 0, 0, cols, rows);
+      const a = x.getImageData(0, 0, cols, rows).data;
+      grid = new Uint8Array(cols * rows);
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          if (a[(j * cols + i) * 4 + 3] <= 24) continue;
+          grid[j * cols + i] = 1;
+          painted.push([ink.x + (i + .5) * G, ink.y + (j + .5) * G]);
+        }
       }
     }
     // From a point to the nearest bark or petal, giving up once it's closer than `need`.
     const roomAt = (px, py, need = -Infinity) => {
       let room = Infinity;
+      if (ink && need > -Infinity) {   // only the squares near enough to leave less than `need`
+        const R = need + 6;
+        const i0 = Math.max(0, Math.floor((px - R - ink.x) / G)), i1 = Math.min(cols - 1, Math.floor((px + R - ink.x) / G));
+        const j0 = Math.max(0, Math.floor((py - R - ink.y) / G)), j1 = Math.min(rows - 1, Math.floor((py + R - ink.y) / G));
+        for (let j = j0; j <= j1; j++) {
+          for (let i = i0; i <= i1; i++) {
+            if (!grid[j * cols + i]) continue;
+            room = Math.min(room, Math.hypot(px - ink.x - (i + .5) * G, py - ink.y - (j + .5) * G) - 6);
+            if (room < need) return room;
+          }
+        }
+        return room;
+      }
       if (ink) {
         for (const [cx, cy] of painted) {
           room = Math.min(room, Math.hypot(px - cx, py - cy) - 6);
@@ -2414,19 +2455,22 @@ const sky = (() => {
     if (pending) return;
     pending = requestAnimationFrame(() => {
       pending = 0;
+      const tall = H;
       W = innerWidth;
       H = innerHeight;
-      VW = Math.max(240, W - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--panel")) || 0));
+      VW = Math.max(240, W - panelWidth);
       top = $(".bar").getBoundingClientRect().bottom;
       DPR = Math.min(devicePixelRatio || 1, 1.5);
       const hi = Math.min(devicePixelRatio || 1, 2);
+      // A canvas is made anew whenever its size is set, so only when the window's size changed:
+      // dragging the terminal panel's edge only moves the moon and branch over.
       for (const [c, k] of [[cv.stars, hi], [cv.branch, hi], [cv.back, DPR], [cv.front, DPR]]) {
-        c.width = Math.round(W * k);
-        c.height = Math.round(H * k);
+        const w = Math.round(W * k), h = Math.round(H * k);
+        if (c.width !== w || c.height !== h) Object.assign(c, { width: w, height: h });
       }
       drawStars();
       drawBranch();
-      for (const p of parts) {
+      if (H !== tall) for (const p of parts) {
         p.groundY = H - 3 - Math.random() * 14;
         if (p.on === "ground") p.y = p.groundY;
       }
