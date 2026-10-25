@@ -151,7 +151,9 @@ T.onEnd((key) => {
 document.getElementById("hide").addEventListener("click", () => T.hide());
 document.getElementById("end").addEventListener("click", () => { if (current) T.end(current); });
 
-// The grip on the left edge: the app moves the panel's edge as it's dragged.
+// The grip on the left edge: the app moves the panel's edge as it's dragged. The terminal is fitted
+// to its new size once you let go, not on every frame of the way: each fit lays out all its lines
+// again, and has the agent draw its whole screen again, which kept the edge from keeping up.
 const grip = document.getElementById("grip");
 let drag = null;
 grip.addEventListener("pointerdown", (e) => {
@@ -165,7 +167,28 @@ grip.addEventListener("pointermove", (e) => {
   drag.next = drag.width + (drag.x - e.screenX);
   if (first) requestAnimationFrame(() => { if (drag) { T.width(drag.next); drag.next = null; } });
 });
-const letGo = () => { drag = null; grip.classList.remove("held"); };
+const letGo = () => {
+  if (!drag) return;
+  if (drag.next !== null) T.width(drag.next);   // where it was let go, if that frame hadn't come yet
+  drag = null;
+  grip.classList.remove("held");
+  fitCurrent();
+};
 grip.addEventListener("pointerup", letGo);
 grip.addEventListener("pointercancel", letGo);
-new ResizeObserver(fitCurrent).observe(main);
+new ResizeObserver(() => { if (!drag) fitCurrent(); }).observe(main);
+
+// The app slides the panel in as it opens, a step on each frame drawn here, so it keeps time with
+// the screen.
+let slide = 0;
+T.onSlide(() => {
+  const turn = ++slide;
+  let first = null;
+  const frame = (now) => {
+    if (turn !== slide) return;
+    first ??= now;
+    T.tick(now - first);
+    if (now - first < 500) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+});

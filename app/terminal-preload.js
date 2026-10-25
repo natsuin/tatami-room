@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld("term", {
   hide: () => ipcRenderer.send("term:hide"),
   end: (key) => ipcRenderer.send("term:end-session", key),
   width: (px) => ipcRenderer.send("term:width", Number(px)),
+  onSlide: (cb) => ipcRenderer.on("term:slide", () => cb()),
+  tick: (ms) => ipcRenderer.send("term:tick", Number(ms)),
 });

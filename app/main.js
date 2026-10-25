@@ -232,6 +232,10 @@ function ensurePanel() {
 
 // The panel takes the right side under the desk's header; the desk makes room for it. When it
 // opens, it slides in from the edge on a spring that settles without overshooting.
+// It takes a step each time the panel draws a frame (term:tick, from the frame's own time), so it
+// moves in step with the screen: a timer here only fires every 15 ms or so on Windows, which on a
+// fast screen moves it on some frames and not others. The timer only carries it while no frames
+// come (before the panel has loaded, or while it's busy).
 let sliding = null;
 function layout(slide = false) {
   if (!panel || win.isDestroyed()) return;
@@ -239,19 +243,33 @@ function layout(slide = false) {
   const wanted = panelWidth || Math.max(520, Math.round(w * 0.58));
   const width = shown ? Math.max(0, Math.min(w - 300, Math.max(360, wanted))) : 0;
   const place = (x) => panel.setBounds({ x, y: HEAD, width, height: Math.max(0, h - HEAD) });
-  clearInterval(sliding);
+  if (sliding) clearInterval(sliding.timer);
+  sliding = null;
   panel.setVisible(!!shown && !tucked);
   win.webContents.send("tatami:panel", width, tucked, shown || "");   // and whose terminal it is, for its card
   if (!slide || !width) return place(w - width);
-  const start = Date.now();
   place(w);
-  sliding = setInterval(() => {
-    const t = (Date.now() - start) / 1000, k = 17;   // critically damped: about 0.4 s to settle
-    const done = t >= 0.42;
-    place(Math.round(w - width * (done ? 1 : 1 - Math.exp(-k * t) * (1 + k * t))));
-    if (done) clearInterval(sliding);
-  }, 10);
+  const s = sliding = { start: Date.now(), w, width, place, ticked: null, last: 0 };
+  s.timer = setInterval(() => { if (Date.now() - s.last > 40) slideTo((Date.now() - s.start) / 1000); }, 10);
+  toPanel("term:slide");
 }
+
+function slideTo(t) {   // seconds since it began
+  const { w, width, place, timer } = sliding, k = 17;   // critically damped: about 0.4 s to settle
+  const done = t >= 0.42;
+  place(Math.round(w - width * (done ? 1 : 1 - Math.exp(-k * t) * (1 + k * t))));
+  if (done) {
+    clearInterval(timer);
+    sliding = null;
+  }
+}
+
+ipcMain.on("term:tick", (e, ms) => {   // ms: since the panel's first frame of the slide
+  if (!fromPanel(e) || !sliding || !Number.isFinite(ms)) return;
+  sliding.last = Date.now();
+  if (sliding.ticked === null) sliding.ticked = sliding.last - sliding.start - ms;   // its frames on the slide's clock
+  slideTo((sliding.ticked + ms) / 1000);
+});
 
 function lookOf(key) {
   const a = bySession.get(key);
