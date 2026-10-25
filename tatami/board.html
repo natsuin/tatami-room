@@ -3545,6 +3545,16 @@ async function jump(card) {
   if (await APP.focus(card.dataset.id) === 2) toast("This agent has no window of its own to bring up.");
 }
 
+// Right-click an agent in one of the app's terminals to end it without opening it first: the app
+// shows a menu of its own there (over the terminal panel too), and picking End ends it.
+document.addEventListener("contextmenu", (e) => {
+  const card = e.target.closest?.(".agent");
+  if (!card || card.classList.contains("ghost") || drag || carry || !APP?.endAgent) return;
+  e.preventDefault();
+  if (!card.dataset.session) return void toast(`${card.dataset.name} runs in a window of its own: close it there to end it.`);
+  APP.endAgent(card.dataset.session, Math.round(e.clientX), Math.round(e.clientY));
+});
+
 // ---- the menus from the bar, over the terminal ----
 
 // The app draws its terminal panel over the desk's right side, above anything the page draws, and

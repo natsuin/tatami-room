@@ -355,6 +355,19 @@ ipcMain.on("term:end-session", (e, key) => {
   endSession(s);
   hidePanel();
 });
+// Right-clicking its card on the desk: a menu there with End in it, which ends it without asking
+// again (picking it from the menu is the asking). x, y: where on the desk, for a menu from the keyboard.
+ipcMain.on("tatami:end-agent", (e, key, x, y) => {
+  const s = sessions.get(key);
+  if (!fromBoard(e) || !s) return;
+  const id = bySession.get(key)?.id;
+  const name = id ? id.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : "this agent";
+  const at = Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 ? { x, y } : {};
+  Menu.buildFromTemplate([{ label: `End ${name}`, click: () => {
+    endSession(s);
+    if (shown === key) hidePanel();
+  } }]).popup({ window: win, ...at });
+});
 
 // Quitting ends the app's own terminals, so it asks first while any are running.
 function quit() {

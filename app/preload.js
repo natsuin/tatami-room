@@ -11,4 +11,5 @@ contextBridge.exposeInMainWorld("tatami", {
     cb(Number(width) || 0, tucked === true, typeof shown === "string" ? shown : "")),
   panelPicture: () => ipcRenderer.invoke("tatami:panel-picture"),
   tuckPanel: (on) => ipcRenderer.send("tatami:tuck", !!on),
+  endAgent: (session, x, y) => ipcRenderer.send("tatami:end-agent", String(session), Number(x), Number(y)),
 });
