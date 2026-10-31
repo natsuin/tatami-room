@@ -2309,14 +2309,19 @@ const sky = (() => {
     x.restore();
   }
 
+  // One star somewhere in each square of the sky, so none of it is bare or crowded, down to the
+  // floor, where they thin and dim. Each square picks its own, so they stay put while the terminal
+  // panel's edge moves: it only covers or uncovers them.
   function drawStars() {
-    const x = g.stars, k = Math.min(devicePixelRatio || 1, 2), rnd = seeded(7), m = prefs.branch && moonAt();
+    const x = g.stars, k = Math.min(devicePixelRatio || 1, 2), m = prefs.branch && moonAt(), cell = 100;
     x.setTransform(1, 0, 0, 1, 0, 0);
     x.clearRect(0, 0, cv.stars.width, cv.stars.height);
     x.setTransform(k, 0, 0, k, 0, 0);
-    for (let i = 0, n = Math.round(VW * H / 16000); i < n; i++) {
-      const sx = rnd() * VW, sy = rnd() * H * .65, r = .35 + rnd() ** 3 * 1.1, a = (.12 + rnd() * .4).toFixed(2), hue = rnd();
-      if (m && Math.hypot(sx - m.x, sy - m.y) < m.r * 2.2) continue;
+    for (let col = 0; col * cell < VW; col++) for (let row = 0; row * cell < H; row++) {
+      const rnd = seeded(7 ^ Math.imul(col + 1, 73856093) ^ Math.imul(row + 1, 19349663));
+      const sx = (col + rnd()) * cell, sy = (row + rnd()) * cell, r = .35 + rnd() ** 3 * 1.1, hue = rnd();
+      const low = clamp((sy / H - .4) / .6, 0, 1), a = ((.12 + rnd() * .4) * (1 - low * .45)).toFixed(2);
+      if (sx > VW || rnd() < low * .7 || (m && Math.hypot(sx - m.x, sy - m.y) < m.r * 2.2)) continue;
       x.fillStyle = hue < .5 ? `rgba(255, 228, 244, ${a})` : hue < .8 ? `rgba(220, 230, 255, ${a})` : `rgba(255, 200, 225, ${a})`;
       x.beginPath(); x.arc(sx, sy, r, 0, TAU); x.fill();
     }
