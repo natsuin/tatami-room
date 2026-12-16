@@ -12,7 +12,8 @@
 #                          takes theirs out; `tatami hooks gemini|codex on|off` does one)
 #
 # The shortcuts, the app and Claude Code also run `tatami start`, `tatami hold`, `tatami window`,
-# `tatami term`, `tatami helper`, `tatami hook`, `tatami mod`, `tatami sync-app` and `tatami mcp`. The board
+# `tatami term`, `tatami helper`, `tatami hook`, `tatami mod`, `tatami sync-app`, `tatami browser-relay` and
+# `tatami mcp`. The board
 # listens on this PC only.
 # TATAMI_PORT picks another port (default 7373).
 set -euo pipefail
@@ -28,6 +29,7 @@ case "${1:-}" in
   window) exec python3 "$here/window.py" "${2:-}" ;;  # bring up an agent's window; see window.py
   term) exec python3 "$here/term.py" "${2:-}" "${3:-}" ;;  # a terminal inside the Tatami Room app; see term.py
   helper) exec python3 "$here/helper.py" "${2:-}" ;;  # a helper's window, from room_invite; see helper.py
+  browser-relay) exec python3 "$here/browser.py" relay ;;  # the app's browser, for agents' browser_* tools; see browser.py
   sync-app) exec "$(dirname "$here")/waifu" sync-app ;;  # the app's own code, before its Restart
 esac
 port="${TATAMI_PORT:-7373}"

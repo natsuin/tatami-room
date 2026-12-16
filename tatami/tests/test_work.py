@@ -386,7 +386,7 @@ class Channel(Team):
                              timeout=30)
         replies = {r["id"]: r for r in map(json.loads, out.stdout.splitlines())}
         self.assertIn("room_task", replies[1]["result"]["instructions"])
-        self.assertEqual({t["name"] for t in replies[2]["result"]["tools"]},
+        self.assertEqual({t["name"] for t in replies[2]["result"]["tools"] if not t["name"].startswith("browser_")},
                          {"room_post", "room_read", "room_members", "room_invite", "room_task", "room_claim", "room_land"})
         self.assertIn("Added t1", replies[3]["result"]["content"][0]["text"])
         self.assertIn("t1 [doing] Fix a (owner: rose", replies[4]["result"]["content"][0]["text"])
