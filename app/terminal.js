@@ -51,7 +51,7 @@ function make(key) {
   // every line it moved back over lands somewhere else. Then the agent draws its screen afresh,
   // over anything the replay still got wrong.
   T.backlog(key).then((data) => {
-    if (key === current) fit.fit();
+    if (key === current && roomIn(t)) fit.fit();
     if (data && data.length) {
       term.write(data);
       redraw(key);
@@ -99,6 +99,18 @@ function apply(look) {
   }
 }
 
+// The size the panel has room for, or none when it has no room to speak of: put away (Hide takes its width to 0)
+// or in a minimized window (no height). The terminal keeps the size it had then. Fitted to it, xterm would keep
+// 1 row, and the app tells the agent no size under 2 x 2: xterm drops the lines under Claude's prompt, and Claude,
+// never told, carries on drawing for the screen it had, so every line it changes lands in the wrong row until it
+// next draws its whole screen (when it gets narrower or shorter; not when it gets its old size back). Made 2
+// columns wide, the agent would draw everything again in 2 columns, twice, for a panel nobody sees.
+const ROOM = { cols: 20, rows: 3 };
+function roomIn(t) {
+  const want = t.fit.proposeDimensions();
+  return want && want.cols >= ROOM.cols && want.rows >= ROOM.rows ? want : null;
+}
+
 // Fits the terminal that's on show to the panel. An agent like Claude draws its whole screen again when its size
 // changes, but xterm, made narrower, first rewraps what's on screen into more lines, and the top ones go up into
 // the scrollback, to stay there above the agent's new screen as a second copy of it. So a terminal that gets
@@ -111,8 +123,9 @@ function fitCurrent() {
   const key = current, t = terms.get(key);
   if (!t) return;
   clearTimeout(t.narrowing);
-  const want = t.fit.proposeDimensions();
-  if (!want || !(want.cols < t.term.cols)) return fitNow(key, t);
+  const want = roomIn(t);
+  if (!want) return;
+  if (!(want.cols < t.term.cols)) return fitNow(key, t);
   const asked = performance.now();
   T.resize(key, want.cols, Math.min(want.rows, t.term.rows));
   const wait = () => {
@@ -126,6 +139,7 @@ function fitCurrent() {
 
 function fitNow(key, t) {
   t.narrowing = null;
+  if (!roomIn(t)) return;
   t.fit.fit();
   T.resize(key, t.term.cols, t.term.rows);
   if (key === current) fade();
