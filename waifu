@@ -326,7 +326,8 @@ APP_EXE = "Tatami Room.exe"
 # Tatami Room's mark, for tatami.ico: each mat's top-left corner (34 x 10, in board.html's #mark units) and colour.
 MARK = ((24, 24, (142, 203, 255)), (30, 38, (195, 166, 255)), (36, 52, (255, 133, 192)), (42, 66, (255, 195, 138)))
 APP_FILES = ("package.json", "main.js", "preload.js", "helper.ps1", "hold.vbs", "terminal.html", "terminal.js",
-             "terminal-preload.js", "vendor/xterm.js", "vendor/xterm.css", "vendor/addon-fit.js",
+             "terminal-preload.js", "browser.js", "browser-cdp.js", "browser-bar.html", "browser-bar-preload.js",
+             "vendor/xterm.js", "vendor/xterm.css", "vendor/addon-fit.js",
              "vendor/LICENSE-xterm", "vendor/LICENSE-addon-fit")  # the app's own code, in this repo's app/ folder
 
 

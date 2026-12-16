@@ -126,6 +126,10 @@ button, input { font: inherit; color: inherit; }
 }
 .under[hidden] { display: none; }
 .under.dim { filter: brightness(.74); }
+/* ...and of the browser, which takes the desk's side when it's open: its bar, then its page. */
+.under-web { display: flex; flex-direction: column; left: 0; right: auto; width: calc(100% - var(--panel, 0px)); }
+.under-web img { display: block; width: 100%; flex: none; }
+.under-web img + img { flex: 1; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 11px; flex: none; }
 .brand svg { width: 26px; height: 26px; flex: none; transition: translate .6s var(--bounce); }
 .brand:hover svg { translate: 0 -3px; }   /* the mats hop up a step */
@@ -355,6 +359,12 @@ h1 { margin: 0; font: 650 1.2rem/1 var(--display); letter-spacing: -.02em; white
 .sky-button:hover { background: rgba(255, 228, 244, .12); }
 .sky-button:active { scale: .9; transition-duration: .1s; }
 .sky-button[aria-expanded="true"] { background: rgba(255, 133, 192, .16); box-shadow: inset 0 0 0 1.5px rgba(255, 133, 192, .5); }
+/* The browser's button (in the app): web pages over the desk, shared with your agents. Pressed
+   while the browser is open; pressing it again brings the desk back. */
+.web-button { margin: 0 -10px 0 auto; color: var(--text); }
+.web-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.web-button[aria-pressed="true"] { color: var(--sakura); background: rgba(255, 133, 192, .16); box-shadow: inset 0 0 0 1.5px rgba(255, 133, 192, .5); }
+.web-button:not([hidden]) ~ .skyctl { margin-left: 0; }
 .sky-panel {
   position: absolute;
   top: calc(100% + 20px);   /* clear of the bar, which is the app's title bar */
@@ -405,7 +415,7 @@ h1 { margin: 0; font: 650 1.2rem/1 var(--display); letter-spacing: -.02em; white
   h1 { display: none; }
 }
 @container bar (max-width: 300px) {
-  .usage, .skyctl { display: none; }
+  .usage, .skyctl, .web-button { display: none; }
   .addctl { margin-left: auto; }
 }
 
@@ -1170,6 +1180,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 </div>
 <canvas class="sky-front" id="sky-front" aria-hidden="true"></canvas>
 <img class="under" id="under" alt="" hidden>
+<div class="under under-web" id="under-web" hidden><img alt=""><img alt=""></div>
 
 <header class="bar">
   <div class="brand">
@@ -1188,6 +1199,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
     </button>
   </div>
+  <button class="sky-button web-button" id="web-button" type="button" aria-pressed="false" hidden
+          aria-label="The browser" title="The browser: web pages over the desk, shared with your agents">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.25"/><path d="M3.75 12h16.5M12 3.75c2.4 2.3 3.6 5 3.6 8.25s-1.2 5.95-3.6 8.25c-2.4-2.3-3.6-5-3.6-8.25s1.2-5.95 3.6-8.25z"/></svg>
+  </button>
   <div class="skyctl" id="skyctl">
     <button class="sky-button" id="sky-button" type="button" lang="ja" aria-expanded="false" aria-controls="sky-panel"
             aria-label="The sky behind the desk" title="The sky behind the desk">桜</button>
@@ -1337,7 +1352,7 @@ APP?.onPanel?.((width, held, session = "") => {   // the desk makes room for the
   if (width !== panelWidth) {   // every frame while you drag its edge
     const at = snapshot();
     panelWidth = width;
-    for (const el of document.querySelectorAll("#rooms, #lobby, #empty, #under")) el.style.setProperty("--panel", `${width}px`);
+    for (const el of document.querySelectorAll("#rooms, #lobby, #empty, #under, #under-web")) el.style.setProperty("--panel", `${width}px`);
     glide(at);
     sky.resize();   // and the moon and branch move over with it
   }
@@ -3628,7 +3643,7 @@ addEventListener("resize", cardMenuClose);
 // a picture of the terminal in its place, dimmed, and the app puts the real one away under it: the
 // menu opens over the terminal. As it closes, the picture brightens and the terminal comes back.
 // Clicking the picture closes the menu, as clicking anywhere outside it does.
-const under = $("#under"), pause = (ms) => new Promise((go) => setTimeout(go, ms));
+const under = $("#under"), underWeb = $("#under-web"), pause = (ms) => new Promise((go) => setTimeout(go, ms));
 let covering = false, tucked = false, coverTurn = 0;
 async function coverPanel() {
   const want = !addMenu.hidden || !skyPanel.hidden;
@@ -3637,36 +3652,60 @@ async function coverPanel() {
   const turn = ++coverTurn, still = () => turn === coverTurn;
   if (!want) {
     under.classList.remove("dim");
+    underWeb.classList.remove("dim");
     await pause(REDUCED ? 0 : 160);
     if (!still()) return;
     if (tucked) APP.tuckPanel(false);
     tucked = false;
     await pause(120);   // the terminal is back over it by then
-    if (still()) under.hidden = true;
+    if (still()) under.hidden = underWeb.hidden = true;
     return;
   }
   if (!tucked) {
-    const picture = await APP.panelPicture();   // none while no terminal is open
-    if (!String(picture).startsWith("data:image/jpeg;base64,") || !still()) return;
-    under.src = picture;
-    await under.decode().catch(() => {});
+    // None while no terminal is open, or the browser's closed.
+    const [picture, web] = await Promise.all([APP.panelPicture(), APP.browserPicture?.() ?? null]);
+    const terminal = String(picture).startsWith("data:image/jpeg;base64,");
+    const page = !!web && [web.bar, web.page].every((p) => String(p).startsWith("data:image/jpeg;base64,"));
+    if ((!terminal && !page) || !still()) return;
+    if (terminal) under.src = picture;
+    const [barImg, pageImg] = underWeb.children;
+    if (page) {
+      barImg.src = web.bar;
+      barImg.style.height = `${web.barHeight}px`;
+      pageImg.src = web.page;
+    }
+    await Promise.all([terminal && under.decode(), page && barImg.decode(), page && pageImg.decode()].map((d) => d && d.catch(() => {})));
     if (!still()) return;
-    under.hidden = false;
+    under.hidden = !terminal;
+    underWeb.hidden = !page;
     await new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted)));
     if (!still()) return;
     APP.tuckPanel(true);
     tucked = true;
   }
   under.classList.add("dim");
+  underWeb.classList.add("dim");
 }
 // The app brought the terminal back itself (Ctrl+`, or you picked an agent's terminal): you went
 // to it, so the menus close.
 function panelBack(width) {
   if (!tucked && !(covering && width)) return;
   tucked = false;
-  under.hidden = true;
+  under.hidden = underWeb.hidden = true;
   addOpen(false);
   skyOpen(false);
+}
+
+// ---- the browser's button ----
+
+const webButton = $("#web-button");
+if (APP?.browser) {
+  webButton.hidden = false;
+  webButton.addEventListener("click", () => APP.browser());
+  APP.onBrowser((open) => {
+    webButton.setAttribute("aria-pressed", String(open));
+    webButton.title = open ? "Back to the desk" : "The browser: web pages over the desk, shared with your agents";
+  });
 }
 
 // ---- the + button ----

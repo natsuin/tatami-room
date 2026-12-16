@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Tatami Room browser</title>
+<style>
+/* The browser's bar, under the desk's header and in its colours: back, forward and reload, a pill for
+   each tab in its agent's colour, the address, and the way back to the desk. When an agent wants to
+   send something, a strip drops from it to ask you. */
+:root {
+  --bg: #14101f;
+  --text: #f7e9f2;
+  --muted: #ab9db6;
+  --hairline: rgba(255, 228, 244, .08);
+  --sakura: #ff85c0;
+  --sakura-ink: #2b1321;
+  --aka: #ff4d5e;
+  --ui: "Segoe UI Variable Text", "Segoe UI Variable", system-ui, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.2 var(--ui); }
+.row {
+  height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.icon {
+  flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--muted);
+  transition: background-color .15s ease, color .15s ease;
+}
+.icon:hover:not(:disabled) { background: rgba(255, 228, 244, .08); color: var(--text); }
+.icon:disabled { opacity: .35; cursor: default; }
+.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--sakura); outline-offset: 1px; }
+
+.tabs { display: flex; gap: 5px; min-width: 0; max-width: 52%; overflow-x: auto; scrollbar-width: none; padding: 4px 2px; }
+.tab {
+  position: relative; flex: 0 1 auto; min-width: 92px; max-width: 210px; height: 30px; display: flex; align-items: center; gap: 7px;
+  padding: 0 8px 0 10px; border-radius: 10px; color: var(--muted);
+  transition: background-color .15s ease, color .15s ease;
+}
+.tab:hover { background: rgba(255, 228, 244, .06); color: var(--text); }
+.tab.shown { background: rgba(255, 228, 244, .1); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 55%, transparent); }
+.tab .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tint); }
+.tab .who { flex: none; font-weight: 600; color: var(--text); }
+.tab .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .x { flex: none; width: 18px; height: 18px; border-radius: 6px; display: grid; place-items: center; opacity: 0; color: var(--muted); }
+.tab:hover .x, .tab.shown .x { opacity: 1; }
+.tab .x:hover { background: rgba(255, 228, 244, .12); color: var(--text); }
+.tab .x svg { width: 10px; height: 10px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+/* An agent's tab you haven't looked at, or one at work: a soft glow in its colour, breathing on the
+   compositor. One asking for your OK glows red. */
+.tab::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  box-shadow: 0 0 0 1px var(--tint), 0 0 14px color-mix(in srgb, var(--tint) 70%, transparent);
+}
+.tab.fresh::after { animation: breathe 2.4s ease-in-out infinite; }
+.tab.asking::after { box-shadow: 0 0 0 1px var(--aka), 0 0 14px rgba(255, 77, 94, .75); animation: breathe 1.1s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: .15; } 50% { opacity: .85; } }
+.tab .spin { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid var(--tint); border-right-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+.address {
+  flex: 1; min-width: 160px; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px;
+  border-radius: 10px; background: rgba(0, 0, 0, .28); box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.address:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sakura) 60%, transparent); }
+.owner { flex: none; padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: #1a1220; background: var(--tint); }
+.owner[hidden] { display: none; }
+#url { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--text); font: inherit; outline: none; }
+#url::placeholder { color: var(--muted); }
+.desk { flex: none; height: 30px; padding: 0 11px 0 8px; border-radius: 9px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.desk:hover { background: rgba(255, 228, 244, .08); color: var(--text); }
+.desk svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+.ask {
+  height: 62px; display: flex; align-items: center; gap: 12px; padding: 0 14px 0 16px;
+  background: linear-gradient(90deg, rgba(255, 77, 94, .16), rgba(255, 133, 192, .08) 60%, transparent), var(--bg);
+  box-shadow: inset 0 -1px 0 rgba(255, 77, 94, .45), 0 6px 18px rgba(0, 0, 0, .35);
+  animation: drop .32s cubic-bezier(.2, .9, .3, 1.15);
+}
+.ask[hidden] { display: none; }
+@keyframes drop { from { transform: translateY(-14px); opacity: 0; } }
+.ask .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tint); box-shadow: 0 0 10px var(--tint); }
+.ask p { flex: 1; min-width: 0; margin: 0; font-size: 14px; line-height: 1.35; }
+.ask p small { display: block; color: var(--muted); font-size: 12px; }
+.ask b { font-weight: 600; }
+.ask button { flex: none; height: 32px; padding: 0 16px; border-radius: 10px; font-weight: 600; }
+.ask .stop { color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 228, 244, .22); }
+.ask .stop:hover { background: rgba(255, 228, 244, .08); }
+.ask .allow { background: var(--sakura); color: var(--sakura-ink); }
+.ask .allow:hover { filter: brightness(1.08); }
+@media (prefers-reduced-motion: reduce) { .tab::after, .ask { animation: none !important; } .tab.fresh::after, .tab.asking::after { opacity: .7; } }
+</style>
+</head>
+<body>
+<div class="row">
+  <button class="icon" id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+  <button class="icon" id="forward" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+  <button class="icon" id="reload" title="Reload (F5)" aria-label="Reload"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg></button>
+  <div class="tabs" id="tabs" role="tablist" aria-label="Tabs"></div>
+  <button class="icon" id="new" title="New tab (Ctrl+T)" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+  <form class="address" id="go" autocomplete="off">
+    <span class="owner" id="owner" hidden></span>
+    <input id="url" spellcheck="false" placeholder="Search or type an address" aria-label="Address">
+  </form>
+  <button class="desk" id="desk" title="Back to the desk" aria-label="Back to the desk">
+    <svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M2.5 6.5h11"/></svg>Desk
+  </button>
+</div>
+<div class="ask" id="ask" role="alertdialog" aria-labelledby="ask-text" hidden>
+  <span class="dot" id="ask-dot"></span>
+  <p id="ask-text"></p>
+  <button class="stop" id="stop">Stop</button>
+  <button class="allow" id="allow">Allow</button>
+</div>
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const url = $("#url");
+let state = { tabs: [], here: null, ask: null }, editing = false;
+
+const X = '<svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
+function tabEl(t) {
+  const b = document.createElement("div");
+  b.className = "tab" + (t.shown ? " shown" : "") + (t.fresh && !t.shown && t.owner !== "you" ? " fresh" : "") + (t.asking ? " asking" : "");
+  b.setAttribute("role", "tab");
+  b.setAttribute("aria-selected", String(t.shown));
+  b.tabIndex = 0;
+  b.style.setProperty("--tint", t.tint);
+  b.title = `${t.owner === "you" ? "Your tab" : `${t.name}'s tab`}: ${t.title || t.url}`;
+  const mark = document.createElement("span");
+  mark.className = t.loading ? "spin" : "dot";
+  const who = document.createElement("span");
+  who.className = "who";
+  who.textContent = t.name;
+  const title = document.createElement("span");
+  title.className = "title";
+  title.textContent = t.title || (t.url === "about:blank" ? "New tab" : t.url);
+  const x = document.createElement("button");
+  x.className = "x";
+  x.innerHTML = X;
+  x.setAttribute("aria-label", `Close ${t.owner === "you" ? "your" : `${t.name}'s`} tab`);
+  x.addEventListener("click", (e) => { e.stopPropagation(); bar.close(t.id); });
+  b.append(mark, who, title, x);
+  b.addEventListener("click", () => bar.show(t.id));
+  b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); bar.show(t.id); } });
+  b.addEventListener("auxclick", (e) => { if (e.button === 1) bar.close(t.id); });
+  return b;
+}
+
+function draw() {
+  const tabs = $("#tabs");
+  tabs.replaceChildren(...state.tabs.map(tabEl));
+  tabs.querySelector(".shown")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const h = state.here;
+  $("#back").disabled = !h?.back;
+  $("#forward").disabled = !h?.forward;
+  $("#reload").title = h?.loading ? "Stop" : "Reload (F5)";
+  const owner = $("#owner");
+  owner.hidden = !h?.owner;
+  if (h?.owner) {
+    owner.textContent = `${h.owner}'s tab`;
+    owner.style.setProperty("--tint", h.tint);
+  }
+  if (!editing) url.value = h && h.url !== "about:blank" ? h.url : "";
+  const ask = $("#ask");
+  ask.hidden = !state.ask;
+  if (state.ask) {
+    $("#ask-dot").style.setProperty("--tint", state.ask.tint);
+    const p = $("#ask-text"), who = document.createElement("b"), small = document.createElement("small");
+    who.textContent = state.ask.who;
+    small.textContent = "It's outlined on the page. Nothing is sent until you allow it.";
+    p.replaceChildren(who, ` wants to ${state.ask.say}.`, small);
+  }
+}
+
+bar.onState((s) => { state = s; draw(); });
+bar.onAddress(() => { url.focus(); url.select(); });
+$("#back").addEventListener("click", () => bar.nav("back"));
+$("#forward").addEventListener("click", () => bar.nav("forward"));
+$("#reload").addEventListener("click", () => bar.nav(state.here?.loading ? "stop" : "reload"));
+$("#new").addEventListener("click", () => bar.newTab());
+$("#desk").addEventListener("click", () => bar.hide());
+$("#allow").addEventListener("click", () => bar.answer(true));
+$("#stop").addEventListener("click", () => bar.answer(false));
+url.addEventListener("focus", () => { editing = true; url.select(); });
+url.addEventListener("blur", () => { editing = false; draw(); });
+url.addEventListener("keydown", (e) => { if (e.key === "Escape") { url.blur(); } });
+$("#go").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (url.value.trim()) bar.go(url.value);
+  url.blur();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.ask) bar.answer(false); });
+</script>
+</body>
+</html>

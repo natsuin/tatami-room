@@ -55,7 +55,7 @@ class Gone extends Error {}
 class Page {
   // transport: { send(method, params, sessionId) -> Promise, on(listener(method, params, sessionId)) }
   // hooks: { gate({ label, ref, run }) -> Promise<text>, file(path) -> path for Chromium (throws if missing),
-  //          picture() -> Promise<base64 jpeg> }
+  //          picture() -> Promise<base64 jpeg>, onScreen() -> whether the tab is the one on screen }
   constructor(transport, hooks = {}) {
     this.t = transport;
     this.hooks = hooks;
@@ -382,7 +382,8 @@ class Page {
     const box = boxes.find((b) => b.w >= 1 && b.h >= 1);
     if (!box) throw new Gone(`${t.ref} isn't showing on the page (it has no size), so it can't be clicked.`);
     const off = await this.offset(t.sid);
-    return { x: box.x + box.w / 2 + off.x, y: box.y + box.h / 2 + off.y };
+    const x = box.x + box.w / 2, y = box.y + box.h / 2;
+    return { x: x + off.x, y: y + off.y, local: { x, y } };   // on the page, and in its own frame
   }
 
   // What's under the point, when it isn't the thing itself (a cookie banner, a dialog over it).
@@ -412,11 +413,32 @@ class Page {
     }
   }
 
-  async mouse(p) {
-    const at = { x: p.x, y: p.y };
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
-    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
-    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", buttons: 0, clickCount: 1 });
+  // A frame from another site gets the click straight from its own process, at its own coordinates: routed
+  // from the top of the page, a click finds the frame only while the tab is drawn on screen.
+  async mouse(p, sid) {
+    const at = sid === undefined ? { x: p.x, y: p.y } : p.local;
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at }, sid);
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 }, sid);
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", buttons: 0, clickCount: 1 }, sid);
+  }
+
+  async tap(t) {
+    const { object } = await this.send("DOM.resolveNode", { backendNodeId: t.id }, t.sid);
+    try {
+      await this.send("Runtime.callFunctionOn", { objectId: object.objectId, userGesture: true, functionDeclaration: `function () {
+        const r = this.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view: window };
+        const p = { ...o, pointerId: 1, isPrimary: true, pointerType: "mouse" };
+        this.dispatchEvent(new PointerEvent("pointerdown", { ...p, buttons: 1 }));
+        this.dispatchEvent(new MouseEvent("mousedown", { ...o, buttons: 1 }));
+        if (typeof this.focus === "function") this.focus();
+        this.dispatchEvent(new PointerEvent("pointerup", p));
+        this.dispatchEvent(new MouseEvent("mouseup", o));
+        this.click();
+      }` }, t.sid);
+    } finally {
+      this.send("Runtime.releaseObject", { objectId: object.objectId }, t.sid).catch(() => {});
+    }
   }
 
   async label(t) {
@@ -429,18 +451,27 @@ class Page {
     }
   }
 
-  // The click itself, once it's allowed: real mouse input at the middle of the thing, with any file
-  // picker it opens held for browser_fill instead of opening on the user's screen.
+  // The click itself, once it's allowed, with any file picker it opens held for browser_fill instead of
+  // opening on the user's screen. On the tab on screen it's real mouse input at the middle of the thing.
+  // A tab out of sight isn't drawn, and Chromium can't aim real input into it (its clicks go astray or
+  // never arrive), so there the page gets the click from inside, as from a person's hand.
   async press(t) {
-    const p = await this.point(t);
-    const cover = await this.inFront(t, p);
-    if (cover) throw new Gone(`Didn't click ${t.ref}: ${cover} is in front of it. Deal with that first (close it, or scroll), or click that instead.`);
+    const shown = this.hooks.onScreen ? this.hooks.onScreen() : true;
+    let p = null;
+    if (shown) {
+      p = await this.point(t);
+      const cover = await this.inFront(t, p);
+      if (cover) throw new Gone(`Didn't click ${t.ref}: ${cover} is in front of it. Deal with that first (close it, or scroll), or click that instead.`);
+    } else if (!(await this.call(t, function () { return this.getClientRects().length > 0; }))) {
+      throw new Gone(`${t.ref} isn't showing on the page, so it can't be clicked.`);
+    }
     const all = [undefined, ...this.sessions.keys()];
     await Promise.all(all.map((sid) => this.send("Page.setInterceptFileChooserDialog", { enabled: true }, sid).catch(() => {})));
     this.chooser = null;
     const url = await this.url();
     try {
-      await this.mouse(p);
+      if (shown) await this.mouse(p, t.sid);
+      else await this.tap(t);
       await this.settle();
     } finally {
       await Promise.all(all.map((sid) => this.send("Page.setInterceptFileChooserDialog", { enabled: false }, sid).catch(() => {})));
@@ -459,7 +490,7 @@ class Page {
     const { role, name } = await this.label(t);
     const what = `${role || "element"}${name ? ` "${clip(name, 120)}"` : ""}`;
     const run = async () => [`Clicked ${t.ref} (${what}).`, ...(await this.press(t))].join(" ");
-    if (gated(name) && this.hooks.gate) return this.hooks.gate({ label: name, what, ref: t.ref, run, t });
+    if (gated(name) && this.hooks.gate) return this.hooks.gate({ label: name, what, say: `click ${q(clip(name, 120))}`, ref: t.ref, run, t });
     return run();
   }
 
@@ -599,8 +630,35 @@ class Page {
     if (!k) throw new Gone(`No key called ${q(name)}. These work: ${Object.keys(KEYS).join(", ")}.`);
     const base = { key: k.key || Object.keys(KEYS).find((x) => KEYS[x] === k), code: k.code,
       windowsVirtualKeyCode: k.windowsVirtualKeyCode, nativeVirtualKeyCode: k.windowsVirtualKeyCode };
+    if (this.hooks.onScreen && !this.hooks.onScreen()) return this.keyInside(base);
     await this.send("Input.dispatchKeyEvent", { type: k.text ? "keyDown" : "rawKeyDown", ...base, ...(k.text ? { text: k.text, unmodifiedText: k.text } : {}) });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  }
+
+  // A key on a tab out of sight, from inside the page, where its focus is (in whichever frame has it).
+  // Enter in a form sends the form; Tab moves on to the next field.
+  async keyInside(k) {
+    const fn = `function (k) {
+      let el = document.activeElement || document.body;
+      const o = { key: k.key, code: k.code, keyCode: k.windowsVirtualKeyCode, which: k.windowsVirtualKeyCode, bubbles: true, cancelable: true, composed: true };
+      const go = el.dispatchEvent(new KeyboardEvent("keydown", o));
+      if (go && k.key === "Enter" && el.form && el.tagName !== "TEXTAREA") el.form.requestSubmit();
+      else if (go && k.key === "Enter" && (el.tagName === "BUTTON" || el.tagName === "A")) el.click();
+      else if (go && k.key === "Tab") {
+        const all = [...document.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")].filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+        all[(all.indexOf(el) + 1) % all.length]?.focus();
+      }
+      el.dispatchEvent(new KeyboardEvent("keyup", o));
+      return true;
+    }`;
+    for (const sid of [undefined, ...this.sessions.keys()]) {
+      try {
+        const { result } = await this.send("Runtime.evaluate", { expression: "document.hasFocus() || document.activeElement !== document.body ? document : null" }, sid);
+        if (result.subtype === "null" || !result.objectId) continue;
+        await this.send("Runtime.callFunctionOn", { objectId: result.objectId, userGesture: true, functionDeclaration: fn, arguments: [{ value: k }] }, sid);
+        return;
+      } catch { /* a frame going away */ }
+    }
   }
 
   // Enter in a form sends it, as its button would: the same OK is asked for.
@@ -633,7 +691,8 @@ class Page {
     if (String(name).toLowerCase() === "enter" && this.hooks.gate) {
       const button = await this.sends();
       if (button && gated(button)) {
-        return this.hooks.gate({ label: button, what: `Enter, which sends the form (its button: ${q(button)})`, ref: "Enter", run });
+        return this.hooks.gate({ label: button, what: `Enter, which sends the form (its button: ${q(button)})`,
+          say: `press Enter, which sends the form (${q(button)})`, ref: "Enter", run });
       }
     }
     return run();

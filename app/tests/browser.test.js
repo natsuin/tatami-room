@@ -108,8 +108,9 @@ async function main() {
   const server = await serve(), base = `http://127.0.0.1:${server.address().port}`;
   const { transport, close } = await chrome();
   const asked = [];
-  let answer = "allow";
+  let answer = "allow", onScreen = true;
   const page = new Page(transport, {
+    onScreen: () => onScreen,
     gate: async ({ label, what, run }) => {
       asked.push({ label, what });
       return answer === "allow" ? run() : `The user said no to ${what}.`;
@@ -240,6 +241,28 @@ async function main() {
       assert.equal(asked.length, n);
       assert.equal(await page.back(), "Went back.");
       assert.match(await page.url(), /form\.html$/);
+    });
+
+    await test("a tab out of sight: clicks, a checkbox, a frame from another site and Enter, from inside the page", async () => {
+      onScreen = false;
+      try {
+        await page.open(`${base}/form.html`);
+        const o = await page.report();
+        const [sid] = page.sessions.keys();
+        await page.click(refOf(o, /button "Next step"/));
+        assert.equal(await evaluate("document.body.dataset.clicked", sid), "yes");
+        assert.match((await page.fill([{ ref: refOf(o, /checkbox "I agree/), value: "true" }]))[0], /: checked$/);
+        await page.fill([{ ref: refOf(o, /textbox "First name"/), value: "Out of sight" }]);
+        answer = "allow";
+        assert.equal(await page.pressKey("Enter"), "Pressed Enter.");
+        assert.equal(asked.at(-1).label, "Submit application");
+        assert.equal(await evaluate("out.textContent"), "sent Out of sight");
+        const r = await page.click(refOf(o, /link "About us"/));
+        assert.match(r, /The tab went to http:\/\/127\.0\.0\.1:\d+\/about\.html/);
+        await page.back();
+      } finally {
+        onScreen = true;
+      }
     });
 
     await test("a stale ref says so", async () => {

@@ -10,6 +10,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
+const { Browser } = require("./browser.js");
 
 // Written by the installer (waifu desk): {distro, tatami: the tatami command's Linux path,
 // launcher: the Windows folder with the Claude Waifu launcher and the board's address}.
@@ -25,6 +26,9 @@ let hold = null;
 let board = null;  // the board's address, with its token
 let quitting = false;
 let restarting = false;  // a restart leaves the app's terminals running, to attach to again
+let browser = null;      // the browser over the desk (browser.js)
+let relay = null;        // `tatami browser-relay`: agents' browser_* tools reach the browser through it
+const agentsById = new Map();  // every agent on the desk, from the board: its colour for its tabs
 
 // ---- WSL ----
 
@@ -227,7 +231,6 @@ function ensurePanel() {
   panel.webContents.on("before-input-event", toggleKey);
   panel.webContents.loadFile(path.join(__dirname, "terminal.html"));
   win.contentView.addChildView(panel);
-  win.on("resize", () => layout());
 }
 
 // The panel takes the right side under the desk's header; the desk makes room for it. When it
@@ -238,10 +241,13 @@ function ensurePanel() {
 // come (before the panel has loaded, or while it's busy).
 let sliding = null;
 function layout(slide = false) {
-  if (!panel || win.isDestroyed()) return;
+  if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
   const wanted = panelWidth || Math.max(520, Math.round(w * 0.58));
-  const width = shown ? Math.max(0, Math.min(w - 300, Math.max(360, wanted))) : 0;
+  const width = panel && shown ? Math.max(0, Math.min(w - 300, Math.max(360, wanted))) : 0;
+  // The browser takes the desk's side, left of the panel: you see the page and the agent's terminal at once.
+  browser?.layout({ x: 0, y: HEAD, width: Math.max(0, w - width), height: Math.max(0, h - HEAD) });
+  if (!panel) return;
   const place = (x) => panel.setBounds({ x, y: HEAD, width, height: Math.max(0, h - HEAD) });
   if (sliding) clearInterval(sliding.timer);
   sliding = null;
@@ -287,6 +293,8 @@ function showSession(key) {
   layout(opening);
   toPanel("term:show", key, lookOf(key));
   panel.webContents.focus();
+  const agent = bySession.get(key)?.id;
+  if (agent) browser?.follow(agent);
 }
 
 function hidePanel() {
@@ -324,10 +332,46 @@ ipcMain.handle("tatami:panel-picture", async (event) => {
   return "data:image/jpeg;base64," + (await panel.webContents.capturePage()).toJPEG(90).toString("base64");
 });
 ipcMain.on("tatami:tuck", (event, on) => {
-  if (!fromBoard(event) || !panel) return;
+  if (!fromBoard(event)) return;
+  browser?.tuck(on);
+  if (!panel) return;
   tucked = !!on && !!shown;
   panel.setVisible(!!shown && !tucked);
 });
+// The browser is put away under pictures of it the same way: its bar and its page.
+ipcMain.handle("tatami:browser-picture", (event) => (fromBoard(event) && browser ? browser.picture() : null));
+// The desk's browser button: open it over the desk, or go back to the desk.
+ipcMain.on("tatami:browser", (event, open) => {
+  if (fromBoard(event) && browser) browser.toggle(typeof open === "boolean" ? open : undefined);
+});
+
+// ---- the browser's relay ----
+// Agents' browser_* tools come through `tatami browser-relay` (tatami/browser.py), which the app runs
+// through a wsl.exe of its own, as it does its terminals: a JSON line each way, a tool call in, its
+// answer out.
+function startRelay() {
+  relay = spawn("wsl.exe", ["-d", CONFIG.distro, "--", CONFIG.tatami, "browser-relay"],
+    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const proc = relay;
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
+      let req;
+      try { req = JSON.parse(buf.slice(0, i)); } catch { continue; }
+      if (!Number.isInteger(req.id) || typeof req.tool !== "string") continue;
+      browser.handle(req).then((result) => {
+        if (proc.exitCode === null) proc.stdin.write(JSON.stringify({ id: req.id, result }) + "\n");
+      });
+    }
+  });
+  proc.on("error", () => {});
+  proc.on("exit", () => {
+    if (relay === proc) relay = null;
+    if (!quitting && !restarting) setTimeout(() => { if (!relay && !quitting) startRelay(); }, 5000);  // WSL restarted?
+  });
+}
 
 ipcMain.on("term:input", (e, key, data) => { if (fromPanel(e)) sessions.get(key)?.proc.stdin.write(String(data)); });
 ipcMain.on("term:binary", (e, key, data) => { if (fromPanel(e)) sessions.get(key)?.proc.stdin.write(Buffer.from(String(data), "latin1")); });
@@ -385,6 +429,7 @@ async function restart(opening = false) {
   if (restarting) return;
   restarting = true;
   await tatami(["sync-app"], 30000);
+  relay?.kill();
   spawn("wscript.exe", ["//B", "//Nologo", path.join(__dirname, "hold.vbs"), CONFIG.distro],
     { windowsHide: true, detached: true, stdio: "ignore" }).unref();
   saveBounds();
@@ -483,7 +528,14 @@ function createWindow(background) {
   });
   win.webContents.on("before-input-event", toggleKey);
   win.webContents.on("before-input-event", reloadKey);
-  win.webContents.on("did-finish-load", () => layout());   // a reloaded desk hears where the panel is
+  win.webContents.on("did-finish-load", () => {   // a reloaded desk hears where the panel is, and the browser
+    layout();
+    win.webContents.send("tatami:browser", !!browser?.open);
+  });
+  win.on("resize", () => layout());
+  browser = new Browser({ win, look: (id) => agentsById.get(id), downloads: app.getPath("downloads"),
+    distro: CONFIG.distro, icon: ICON, keys: toggleKey,
+    changed: (open) => { if (!win.isDestroyed()) win.webContents.send("tatami:browser", open); } });
   win.loadURL(board.href);
   // Show it once the desk has painted. On a first start Chromium sets up its caches and that
   // signal can go missing, so the page finishing, or a few seconds, will do as well.
@@ -631,6 +683,9 @@ function seen(s) {
   const agents = [...s.alone, ...s.rooms.flatMap((r) => r.members)];
   windows.clear();
   for (const a of agents) if (Number.isInteger(a.hwnd)) windows.set(a.id, a.hwnd);
+  agentsById.clear();
+  for (const a of agents) agentsById.set(a.id, a);
+  browser?.update();
   for (const a of agents) {  // the app's own terminals: their agent, and its name, color and girl
     if (!a.session || !sessions.has(a.session)) continue;
     const before = JSON.stringify(lookOf(a.session));
@@ -707,6 +762,7 @@ async function start() {
   createTray();
   watch();
   reattach();
+  startRelay();
   if (process.argv.includes("--new-claude")) startSession();
 }
 
@@ -729,6 +785,7 @@ if (!app.requestSingleInstanceLock()) {
     saveBounds();
     if (hold) hold.kill();
     if (helper) helper.kill();
+    if (relay) relay.kill();
     for (const s of sessions.values()) s.proc.kill();
   });
   app.on("window-all-closed", () => { if (quitting) app.quit(); });
